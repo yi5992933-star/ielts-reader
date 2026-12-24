@@ -224,7 +224,7 @@ const icon=name=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 document.querySelectorAll('[data-i]').forEach(i=>i.innerHTML=icon(i.dataset.i));
 for(const [id,name] of Object.entries({mobile:'menu',export:'out',import:'in'}))$(id).insertAdjacentHTML('afterbegin',icon(name));
 const key='ielts-reader-v1';
-let state={book:0,positions:{},last:{},stars:[],done:[],mode:'sentence',rate:'1',voice:'en-US',hide:false};
+let state={book:0,positions:{},last:{},resume:{},stars:[],done:[],mode:'sentence',rate:'1',voice:'en-US',hide:false};
 try{Object.assign(state,JSON.parse(localStorage.getItem(key)))}catch{}
 let memoryOnly=false;
 function save(){
@@ -233,17 +233,23 @@ function save(){
 const all=[],lookup=new Map();
 books.forEach((b,i)=>b.sections.forEach((s,j)=>{
  s.items=s.rows.map(([en,cn,number],k)=>{
- const id=[i,j,k].join('-'),item={id,i,j,en,cn,number,text:(en+' '+cn).toLowerCase()};
+ const parts=en.split(/([a-zA-Z]+(?:[-’'][a-zA-Z]+)*)/g);
+ const id=[i,j,k].join('-');
+ const item={id,i,j,en,cn,number,parts,words:parts.filter((_,n)=>n%2===1),text:(en+' '+cn).toLowerCase()};
  lookup.set(id,item);all.push(item);return item;
  });
 }));
-let searchPage=0,list=[],page=0,pages=[],active='',lastText='',seq=0,running=false,paused=false,utterance,continuous=false;
+let searchPage=0,list=[],page=0,pages=[],cursor=null,lastPlayed=null,seq=0,running=false,paused=false,utterance,continuous=false;
+const searchCursors=new Map();
 const synth=window.speechSynthesis;
 const recording=new Audio();
 let playingRecording=false;
 const query=()=>$('query').value.trim().toLowerCase();
 const selected=()=>state.book;
 const pos=()=>state.positions[selected()]||0;
+const sectionKey=()=>selected()+'-'+page;
+const searchKey=()=>JSON.stringify([query(),page]);
+const isChapter=()=>!query()&&!!books[selected()];
 function status(msg,credit){
  const box=$('status');
  box.textContent=msg+(memoryOnly?' · 请导出记录以保存进度':'');
@@ -281,35 +287,77 @@ function stop(){
  running=paused=continuous=false;
  $('pause').disabled=$('stop').disabled=true;
  $('pause').textContent='暂停';
- document.querySelectorAll('.hit').forEach(n=>n.classList.remove('hit'));
 }
-function highlight(item){
- document.querySelector('.active')?.classList.remove('active');
- active=item.id;const row=$(active);row.classList.add('active');
- if(!query()){state.last[selected()]=active;save()}
+function restorePosition(){
+ const saved=query()?searchCursors.get(searchKey()):state.resume?.[sectionKey()];
+ const item=list.find(entry=>entry.id===saved?.id)
+  ||(!query()&&list.find(entry=>entry.id===state.last[selected()]))
+  ||list[0];
+ if(!item)return null;
+ const word=saved?.id===item.id&&Number.isInteger(saved.word)&&saved.word>=0&&saved.word<item.words.length
+  ?saved.word:null;
+ return {id:item.id,word};
 }
-function read(index,auto=false,word=null){
+function rememberPosition(position){
+ cursor=position;
+ if(query()){searchCursors.set(searchKey(),position);return}
+ if(!state.resume||typeof state.resume!=='object'||Array.isArray(state.resume))state.resume={};
+ state.resume[sectionKey()]=position;
+ state.last[selected()]=position.id;
+ save();
+}
+function showPosition(position){
+ document.querySelector('#rows .active')?.classList.remove('active');
+ document.querySelector('#rows .hit')?.classList.remove('hit');
+ if(!position){showDictionaryLink();return}
+ const row=$(position.id);
+ row?.classList.add('active');
+ const token=row?.querySelector('.en [data-word="'+position.word+'"]');
+ token?.classList.add('hit');
+ showDictionaryLink(token?.textContent||lookup.get(position.id)?.en);
+}
+function continuation(){
+ if(!cursor)return null;
+ const words=lookup.get(cursor.id)?.words;
+ return {id:cursor.id,word:state.mode==='word'&&words?.length?(cursor.word??0):null};
+}
+function nextPosition(index,word){
+ const item=list[index],next=list[index+1];
+ if(word!==null&&word+1<item.words.length)return {id:item.id,word:word+1};
+ return next?{id:next.id,word:word!==null&&next.words.length?0:null}:null;
+}
+function read(position,{auto=false,replay=false}={}){
+ const index=list.findIndex(item=>item.id===position?.id);
+ if(index<0)return;
  stop();
- const item=list[index];if(!item)return;
- highlight(item);
- lastText=word?.textContent||item.en;
- showDictionaryLink(lastText);
+ const item=list[index],word=position.word;
+ const text=item.words[word]??item.en;
+ if(!replay)rememberPosition(position);
+ showPosition(position);
+ lastPlayed={position,replay};
  $('again').disabled=false;
- if(word)word.classList?.add('hit');
  if(auto){
- const rect=$(active).getBoundingClientRect();
- if(rect.top<$('status').getBoundingClientRect().bottom||rect.bottom>innerHeight)$(active).scrollIntoView({block:'center'});
+ const row=$(item.id),rect=row.getBoundingClientRect();
+ if(rect.top<$('play').closest('.controls').getBoundingClientRect().bottom||rect.bottom>innerHeight)row.scrollIntoView({block:'center'});
  }
  const ticket=seq;
  const spokenStatus=(auto?'连读中':'点读中')+' · '+(index+1)+' / '+list.length;
  function finish(credit){
  if(ticket!==seq)return;
- if(auto&&index+1<list.length){
- const advance=()=>{if(ticket!==seq)return;if(paused)setTimeout(advance,200);else read(index+1,true)};
- setTimeout(advance,240);return
+ if(auto){
+ const next=nextPosition(index,word);
+ if(next){
+ rememberPosition(next);
+ const advance=()=>{if(ticket!==seq)return;if(paused)setTimeout(advance,200);else read(next,{auto:true})};
+ setTimeout(advance,240);
+ return;
+ }
+ rememberPosition({id:list[0].id,word:null});
+ showPosition(cursor);
  }
  stop();
- status(auto?'本节已读完':credit?'真人录音 · '+lastText+' · '+(credit.accent==='en-GB'?'英音':'美音'):'点「再听一次」重听，或点击下一条英文。',credit);
+ if(replay)showPosition(cursor);
+ status(auto?(isChapter()?'本节已读完':'本页已读完'):credit?'真人录音 · '+text+' · '+(credit.accent==='en-GB'?'英音':'美音'):'点「再听一次」重听，或点击下一条英文。',credit);
  }
  function startDevice(){
  if(!synth||!window.SpeechSynthesisUtterance){
@@ -317,7 +365,7 @@ function read(index,auto=false,word=null){
  status('此条需要设备的英语音色才能朗读。');
  return;
  }
- const chunks=lastText.replace(/\([sx]\)/gi,'').replace(/_{2,}/g,' ... ').replace(/\bsth\b\.?/gi,'something').replace(/\bsb\b\.?/gi,'somebody').replace(/\s*[=／/]+\s*/g,', ').match(/.{1,165}(?:\s+|$)|\S+/g);
+ const chunks=text.replace(/\([sx]\)/gi,'').replace(/_{2,}/g,' ... ').replace(/\bsth\b\.?/gi,'something').replace(/\bsb\b\.?/gi,'somebody').replace(/\s*[=／/]+\s*/g,', ').match(/.{1,165}(?:\s+|$)|\S+/g);
  if(!chunks?.length)return finish();
  const voices=synth.getVoices().filter(v=>v.lang.replace('_','-')===state.voice);
  const preferred=voices.find(v=>/Samantha|Serena|Daniel|Ava/.test(v.name))||voices.find(v=>v.localService)||voices[0];
@@ -333,12 +381,12 @@ function read(index,auto=false,word=null){
  synth.speak(utterance);
  if(paused&&synth.speaking)synth.pause();
  }
- status(spokenStatus+' · 设备朗读'+(word&&lastText.length<24?' · '+lastText:''));
+ status(spokenStatus+' · 设备朗读'+(word!==null&&text.length<24?' · '+text:''));
  speak();
  }
  running=true;continuous=auto;
  $('pause').disabled=$('stop').disabled=false;
- const key=lastText.trim().toLowerCase().replace(/[.!?]+$/,'');
+ const key=text.trim().toLowerCase().replace(/[.!?]+$/,'');
  const credit=Object.hasOwn(pronunciations,key)?pronunciations[key]:null;
  if(!credit)return startDevice();
  const accent=credit.accent==='en-GB'?'英音':'美音';
@@ -445,32 +493,34 @@ function render(scroll=true){
  $('next').disabled=$('forward').disabled=page+1>=pages.length;
  $('done').hidden=!!q||!b;
  $('done').textContent=state.done.includes(selected()+'-'+page)?'✓ 已练':'标记已练';
- $('play').innerHTML=icon('play')+(b&&!q?'连读本节':'连读本页');
+ $('play').innerHTML=icon('play')+'从此处连读';
  $('play').disabled=!list.length;
- $('again').disabled=true;lastText='';
- active=!q&&list.some(x=>x.id===state.last[selected()])?state.last[selected()]:list[0]?.id;
- showDictionaryLink(lookup.get(active)?.en);
+ $('again').disabled=true;lastPlayed=null;
+ cursor=restorePosition();
  $('rows').replaceChildren();
  $('section').hidden=$('prev').hidden=$('next').hidden=!list.length;
  if(!list.length)$('rows').innerHTML='<div class="empty">'+(q?'没有匹配内容，试试其他关键词。':'点击英文旁的星号，收藏要复习的内容。')+'</div>';
  list.forEach((item,k)=>{
  const row=document.createElement('div');row.id=item.id;
- row.className='row'+(active===item.id?' active':'');
+ row.className='row';
  row.innerHTML='<span class="num"></span><button class="listen" aria-label="朗读整条">'+icon('sound')+'</button><div><div class="en" lang="en"></div><div class="cn"></div></div><button class="star" aria-label="收藏">'+icon('star')+'</button>';
  row.querySelector('.num').textContent=item.number||String(k+1).padStart(2,'0');
  const en=row.querySelector('.en');
  if(item.number)row.querySelector('.listen').setAttribute('aria-label','朗读第 '+item.number+' 句');
- row.querySelector('.listen').onclick=()=>read(k);
+ const line={id:item.id,word:null};
+ row.querySelector('.listen').onclick=()=>read(line);
  if(state.mode==='sentence'){
- en.textContent=item.en;en.onclick=()=>read(k);en.tabIndex=0;en.role='button';
- en.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();read(k)}};
+ en.textContent=item.en;en.onclick=()=>read(line);en.tabIndex=0;en.role='button';
+ en.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();read(line)}};
  }else{
- for(const part of item.en.split(/([a-zA-Z]+(?:[-’'][a-zA-Z]+)*)/g)){
- if(!/[a-zA-Z]/.test(part)){en.append(part);continue}
+ item.parts.forEach((part,index)=>{
+ if(index%2===0){en.append(part);return}
+ const word=(index-1)/2;
  const w=document.createElement('span');w.textContent=part;w.tabIndex=0;w.role='button';
- w.onclick=()=>read(k,false,w);w.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();w.click()}};
+ w.dataset.word=word;
+ w.onclick=()=>read({id:item.id,word});w.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();w.click()}};
  en.append(w);
- }
+ });
  }
  row.querySelector('.cn').textContent=item.cn;
  if(item.number){
@@ -488,15 +538,24 @@ function render(scroll=true){
  if(q||!b){
  const link=document.createElement('button');link.style.fontSize='12px';
  link.textContent=books[item.i].short+' · '+books[item.i].sections[item.j].title+' ↗';
- link.onclick=()=>{state.book=item.i;state.positions[item.i]=item.j;state.last[item.i]=item.id;$('query').value='';render();$(item.id).scrollIntoView({block:'center'})};
+ link.onclick=()=>{
+ state.book=item.i;
+ state.positions[item.i]=item.j;
+ $('query').value='';
+ render(false);
+ rememberPosition(line);
+ showPosition(cursor);
+ $(item.id).scrollIntoView({block:'center'});
+ };
  en.parentNode.append(link);
  }
  $('rows').append(row);
  });
- save();status(state.mode==='word'?'点单词听发音，点左侧喇叭听整条。':'点击英文点读，切换「单词」可逐词听音。');
+ showPosition(cursor);
+ save();status(state.mode==='word'?'点词听发音，再按「从此处连读」可逐词往下。':'点选一条英文，再按「从此处连读」可从该条开始。');
  if(scroll){
  window.scrollTo(0,0);
- if(!q&&active&&state.last[selected()])$(active).scrollIntoView({block:'nearest'});
+ if(!q&&cursor&&(state.resume?.[sectionKey()]?.id===cursor.id||state.last[selected()]===cursor.id))$(cursor.id).scrollIntoView({block:'nearest'});
  }
 }
 function toggle(arr,x){const n=arr.indexOf(x);if(n<0)arr.push(x);else arr.splice(n,1)}
@@ -516,11 +575,15 @@ $('translation').onclick=()=>{state.hide=!state.hide;save();settings()};
 for(const mode of ['word','sentence'])$(mode).onclick=()=>{state.mode=mode;render(false)};
 for(const id of ['rate','voice'])$(id).onchange=()=>{
  state[id]=$(id).value;save();
- if(running)read(list.findIndex(x=>x.id===active),continuous,document.querySelector('.hit'));
+ if(running)read(continuous?continuation():lastPlayed.position,{auto:continuous,replay:lastPlayed.replay});
 };
-$('play').onclick=()=>read(0,true);
-$('again').onclick=()=>read(list.findIndex(x=>x.id===active),false,{textContent:lastText});
-$('stop').onclick=()=>{stop();status('已停止')};
+$('play').onclick=()=>read(continuation(),{auto:true});
+$('again').onclick=()=>{if(lastPlayed)read(lastPlayed.position,{replay:true})};
+$('stop').onclick=()=>{
+ stop();
+ showPosition(cursor);
+ status('已停止 · 下次从所选位置连读');
+};
 $('pause').onclick=()=>{
  paused=!paused;
  $('pause').textContent=paused?'继续':'暂停';

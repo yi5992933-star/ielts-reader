@@ -1,0 +1,6 @@
+English Consistent Confusion Corpus
+Ricard Marxer, Jon Barker, Martin Cooke and Maria Luisa Garcia Lecumberri.
+“A corpus of noise-induced word misperceptions for English.” JASA 140, EL458 (2016).
+Source: https://spandh.dcs.shef.ac.uk/ECCC/
+License: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+Adaptation: extracted the clean speech (left) channel and converted it to AAC-LC.
